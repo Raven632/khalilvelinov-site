@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Khalil Velinov</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  canvas { display: block; width: 100%; height: 100%; }
+  .name {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    width: 16ch; margin: 0; visibility: hidden; white-space: nowrap;
+    font: 600 clamp(20px, 3.2vw, 44px) ui-monospace, monospace;
+    color: #f3e6c8; letter-spacing: 0.05em;
+    text-shadow: 0 0 12px rgba(255, 215, 122, 0.35);
+  }
+  .cursor { animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  /* текст для поисковиков и экранных чтецов: на экране не виден */
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+</style>
+</head>
+<body>
+<canvas id="art"></canvas>
+<h1 class="name" id="name"><span class="sr">Khalil Velinov</span><span id="typed" aria-hidden="true"></span><span class="cursor" aria-hidden="true">_</span></h1>
+<script>
+const COLS = 280;                // сколько символов в ширину
+const RAMP = " .:-=+*#%@";       // от тёмного к светлому
+const SPLIT = 0.55;              // где между пальцами режем картинку на две руки
+const FLY = 2400;                // сколько миллисекунд руки летят навстречу
+const SPARK = 1800;              // сколько миллисекунд длится взрыв
+const WAVE = 1400;               // за сколько миллисекунд волна света пробегает по рукам
+const FLICKER_EVERY = 80;        // как часто меняются мерцающие символы, мс
+const NAME = "Khalil Velinov";
+const TYPE_AT = FLY + 300;       // когда начинаем печатать имя, мс от старта
+const LETTER = 110;              // сколько миллисекунд на одну букву
+const GLITCH = "01<>[]{}#$%&*/"; // чем «шумит» буква перед тем, как появиться
+
+const canvas = document.getElementById("art");
+const ctx = canvas.getContext("2d");
+const nameEl = document.getElementById("name");
+const typed = document.getElementById("typed");
+const img = new Image();
+img.src = "hands.png";
+
+img.onload = () => {
+  // 1. Уменьшаем картинку: одна точка = одна клетка с символом.
+  const rows = Math.round(COLS * img.height / img.width / 2);
+  const small = document.createElement("canvas");
+  small.width = COLS;
+  small.height = rows;
+  const sctx = small.getContext("2d");
+  sctx.drawImage(img, 0, 0, COLS, rows);
+  const px = sctx.getImageData(0, 0, COLS, rows).data;
+
+  // 2. Один раз превращаем точки в символы и запоминаем, какой руке принадлежит каждый.
+  //    Заодно находим кончики пальцев: самый правый символ левой руки и самый левый — правой.
+  const split = Math.round(COLS * SPLIT);
+  const cells = [];
+  let tipL = null, tipR = null;
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const i = (y * COLS + x) * 4;
+      const r = px[i], g = px[i + 1], b = px[i + 2], a = px[i + 3];
+      if (a < 200) continue;                            // прозрачное и полупрозрачное — пропускаем
+      const light = (r + g + b) / 3 / 255;
+      const ch = RAMP[Math.min(RAMP.length - 1, Math.floor(light * RAMP.length))];
+      const c = { x, y, ch, color: `rgb(${r},${g},${b})`, left: x < split };
+      cells.push(c);
+      if (c.left && (!tipL || x > tipL.x)) tipL = c;
+      if (!c.left && (!tipR || x < tipR.x)) tipR = c;
+    }
+  }
+
+  // Плотность пикселей не больше 2: у телефонов бывает 3, а это в 2.25 раза больше работы без видимой разницы.
+  const dpr = Math.min(devicePixelRatio, 2);
+  canvas.width = innerWidth * dpr;
+  canvas.height = innerHeight * dpr;
+  // Точку касания ставим в центр экрана. Размер клетки подбираем так,
+  // чтобы обе руки доставали до краёв экрана: правая рука короче левой.
+  const midX = (tipL.x + 1 + tipR.x) / 2;               // точка касания, в клетках
+  const midY = (tipL.y + tipR.y + 1) / 2;               // точка касания, в строках
+  const cell = canvas.width / 2 / Math.min(midX, COLS - midX);
+  const x0 = canvas.width / 2 - midX * cell;            // где начинается картинка
+  const top = canvas.height / 2 - midY * cell * 2;
+  const font = `bold ${cell * 1.65}px monospace`;
+  const unit = canvas.width / 160;                      // размер взрыва — от ширины экрана, а не от символов
+  const sx = canvas.width / 2, sy = canvas.height / 2;  // точка касания на экране
+  // Имя — сразу под пальцами: ищем самую нижнюю строку рук в середине экрана.
+  const lowest = Math.max(...cells.filter((c) => Math.abs(c.x - midX) < COLS / 6).map((c) => c.y));
+  const nameY = Math.min(top + (lowest + 1) * cell * 2 + unit * 3, canvas.height * 0.88);
+  nameEl.style.top = `${nameY / dpr}px`;
+
+  // 3. Каждую руку рисуем ОДИН раз на свой холст, как наклейку. Потом только двигаем наклейки.
+  //    Наклейка размером с руку, а не с экран: чем меньше точек, тем быстрее её сдвигать.
+  //    Часть руки, которая на экран так и не попадёт (за краем), не рисуем вовсе.
+  //    lit = «заряженная» рука: яркие символы одного цвета, ею светится заряд после волны.
+  function makeHand(left, lit) {
+    const mine = cells.filter((c) => c.left === left);
+    const xs = mine.map((c) => x0 + c.x * cell), ys = mine.map((c) => top + c.y * cell * 2);
+    const x = Math.max(left ? 0 : -Infinity, Math.min(...xs));
+    const y = Math.max(0, Math.min(...ys));
+    const w = Math.min(left ? Infinity : canvas.width, Math.max(...xs) + cell) - x;
+    const h = Math.min(canvas.height, Math.max(...ys) + cell * 2) - y;
+    const layer = document.createElement("canvas");
+    layer.width = Math.ceil(w);
+    layer.height = Math.ceil(h);
+    const lctx = layer.getContext("2d");
+    lctx.translate(-x, -y);
+    lctx.font = font;
+    lctx.textBaseline = "top";
+    lctx.fillStyle = "#fff1c9";
+    mine.forEach((c, i) => {
+      if (!lit) lctx.fillStyle = c.color;
+      lctx.fillText(lit ? "@#%&$"[Math.floor(Math.random() * 5)] : c.ch, xs[i], ys[i]);
+    });
+    return { layer, x, y };                             // x, y — где наклейка стоит на экране
+  }
+  const handL = makeHand(true, false), handR = makeHand(false, false);
+  const litL = makeHand(true, true), litR = makeHand(false, true);
+  // Для волны заранее считаем, как далеко каждый символ от точки касания.
+  for (const c of cells) c.dist = Math.hypot(x0 + (c.x + 0.5) * cell - sx, top + (c.y + 0.5) * cell * 2 - sy);
+
+  // 4. Взрыв в точке касания. Рецепт из кино-эффектов: вспышка + ударная волна
+  //    + искры, которые остывают, + волна света по рукам + встряска экрана.
+  const sparks = Array.from({ length: 220 }, () => ({
+    angle: Math.random() * Math.PI * 2,
+    dist: unit * (6 + Math.random() ** 2 * 40),          // большинство искр летит недалеко, единицы — далеко
+    life: 0.35 + Math.random() * 0.65,                   // какую часть взрыва живёт искра
+  }));
+  const HEAT = "@*+.";                                   // искра остывает: @ → * → + → .
+  const COLORS = [[255, 255, 255], [255, 220, 140], [255, 140, 50], [160, 40, 20]];  // белый → золотой → оранжевый → красный
+  function heat(q, alpha) {                              // цвет искры: q от 0 (горячая) до 1 (остыла)
+    const f = q * (COLORS.length - 1), i = Math.min(COLORS.length - 2, Math.floor(f)), k = f - i;
+    const [r, g, b] = COLORS[i].map((v, j) => Math.round(v + (COLORS[i + 1][j] - v) * k));
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+  // Пятно света рисуем ОДИН раз в маленькую картинку 128×128, а потом только растягиваем.
+  // Так в 2.5 раза быстрее, чем каждый кадр заново считать градиент на весь взрыв.
+  const glowSprite = Object.assign(document.createElement("canvas"), { width: 128, height: 128 });
+  {
+    const gctx = glowSprite.getContext("2d");
+    const g = gctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, "rgba(255,250,235,1)");
+    g.addColorStop(0.3, "rgba(255,205,120,0.5)");
+    g.addColorStop(1, "rgba(255,150,60,0)");
+    gctx.fillStyle = g;
+    gctx.fillRect(0, 0, 128, 128);
+  }
+  function glow(radius, alpha) {                         // мягкое круглое пятно света
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(glowSprite, sx - radius, sy - radius, radius * 2, radius * 2);
+    ctx.globalAlpha = 1;
+  }
+
+  // Волна света бежит от пальцев вдоль рук к краям экрана.
+  function drawWave(t, recoil) {                         // t от 0 до 1 за время волны
+    const r = canvas.width * 0.65 * (1 - (1 - t) ** 1.5); // радиус волны: быстро, потом медленнее
+    const w = unit * 8;                                  // полутолщина гребня
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    // Позади волны руки ещё светятся «зарядом»: кусок заряженной наклейки от центра до волны.
+    ctx.globalAlpha = 0.3 * (1 - t);
+    for (const [lit, dir] of [[litL, -1], [litR, 1]]) {
+      const from = Math.max(lit.x, sx - r), to = Math.min(lit.x + lit.layer.width, sx + r);
+      if (to > from) {
+        ctx.drawImage(lit.layer, from - lit.x, 0, to - from, lit.layer.height, from + dir * recoil, lit.y, to - from, lit.layer.height);
+      }
+    }
+    // Гребень: символы рук на расстоянии r от точки касания вспыхивают, к краям экрана слабее.
+    ctx.font = font;
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "#fff1c9";
+    for (const c of cells) {
+      const a = 1 - Math.abs(c.dist - r) / w;
+      if (a <= 0) continue;
+      ctx.globalAlpha = a * (1 - 0.5 * t);
+      ctx.fillText("@#%&$"[Math.floor(Math.random() * 5)], x0 + c.x * cell + (c.left ? -recoil : recoil), top + c.y * cell * 2);
+    }
+    ctx.restore();
+  }
+
+  function drawSpark(t) {                                // t от 0 до 1 за время взрыва
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";            // "lighter": свет складывается со светом, как в настоящей вспышке
+    const flash = 1 - t * 2.5;                           // вспышка живёт первые 40% взрыва
+    if (flash > 0) glow(unit * (8 + 40 * (1 - (1 - Math.min(1, t * 3)) ** 3)), flash);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const ringAlpha = 0.8 - t * 1.6;                     // ударная волна — расходящееся кольцо из точек, первая половина взрыва
+    if (ringAlpha > 0) {
+      const ring = unit * 38 * (1 - (1 - Math.min(1, t * 2)) ** 2);
+      ctx.font = `bold ${unit * 1.4}px monospace`;
+      ctx.fillStyle = `rgba(255,225,170,${ringAlpha})`;
+      for (let a = 0; a < Math.PI * 2; a += Math.PI / 60) {
+        ctx.fillText("·", sx + Math.cos(a) * ring, sy + Math.sin(a) * ring * 0.6);
+      }
+    }
+    // Искры: разлетаются, тормозят, чуть падают вниз и остывают.
+    ctx.font = `bold ${unit * 1.65}px monospace`;
+    for (const s of sparks) {
+      const q = t / s.life;
+      if (q >= 1) continue;
+      const d = s.dist * (1 - (1 - q) ** 3);
+      ctx.fillStyle = heat(q, 1 - q);
+      ctx.fillText(HEAT[Math.floor(q * HEAT.length)], sx + Math.cos(s.angle) * d, sy + Math.sin(s.angle) * d * 0.6 + unit * 4 * q * q);
+    }
+    // В центре остаётся тёплый огонёк.
+    glow(unit * 5, 0.8);
+    ctx.fillStyle = "#fff6d8";
+    ctx.fillText("*", sx, sy);
+    ctx.restore();
+  }
+
+  // 5. Кадр за кадром.
+  const start = performance.now();
+  let lastPick = -Infinity, glitches = [];
+  function frame(now) {
+    const t = now - start;
+    const p = Math.min(1, t / FLY);                                  // прогресс полёта от 0 до 1
+    const e = p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2;     // плавный разгон и плавное торможение
+    const travel = canvas.width / 2 * (1 - e);                       // руки стартуют за краями экрана
+    const k = Math.min(1, Math.max(0, t - FLY) / 700);
+    const recoil = unit * 3 * Math.sin(k * Math.PI) * (1 - k);       // от удара руки отдёргивает и возвращает
+    const shake = t > FLY ? Math.max(0, 1 - (t - FLY) / 300) * unit * 1.5 : 0;   // встряска первые 0.3 сек
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(1, 0, 0, 1, (Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+    ctx.drawImage(handL.layer, handL.x - travel - recoil, handL.y);
+    ctx.drawImage(handR.layer, handR.x + travel + recoil, handR.y);
+
+    // Мерцание: поверх наклеек рисуем случайные символы, но только на видимой части рук
+    // и не больше 500 штук. К середине полёта мерцание затихает.
+    const flicker = Math.max(0, 1 - p * 2);
+    if (flicker > 0) {
+      const screenX = (c) => x0 + c.x * cell + (c.left ? -travel : travel);
+      if (now - lastPick > FLICKER_EVERY) {
+        const visible = cells.filter((c) => screenX(c) > -cell && screenX(c) < canvas.width);
+        const count = Math.min(500, Math.round(visible.length * 0.5 * flicker));
+        glitches = Array.from({ length: count }, () => [
+          visible[Math.floor(Math.random() * visible.length)],
+          RAMP[Math.floor(Math.random() * RAMP.length)],
+        ]);
+        lastPick = now;
+      }
+      ctx.font = font;
+      ctx.textBaseline = "top";
+      for (const [c, ch] of glitches) {
+        const gx = screenX(c), gy = top + c.y * cell * 2;
+        ctx.clearRect(gx, gy, cell, cell * 2);
+        ctx.fillStyle = c.color;
+        ctx.fillText(ch, gx, gy);
+      }
+    }
+
+    if (t <= FLY && p > 0.7) {                                       // перед касанием между пальцами копится свет
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      glow(unit * 12 * (p - 0.7) / 0.3, 0.7 * (p - 0.7) / 0.3);
+      ctx.restore();
+    }
+    if (t > FLY && t < FLY + WAVE) drawWave((t - FLY) / WAVE, recoil);   // прошла волна — больше её не считаем
+    if (t > FLY) drawSpark(Math.min(1, (t - FLY) / SPARK));
+
+    // Имя печатается по буквам; следующая буква сначала «шумит» случайным символом.
+    if (t > TYPE_AT) {
+      nameEl.style.visibility = "visible";
+      const n = Math.min(NAME.length, Math.floor((t - TYPE_AT) / LETTER));
+      const noise = n < NAME.length && NAME[n] !== " " ? GLITCH[Math.floor(Math.random() * GLITCH.length)] : "";
+      typed.textContent = NAME.slice(0, n) + noise;
+    }
+    if (t < Math.max(FLY + SPARK, TYPE_AT + NAME.length * LETTER)) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+};
+</script>
+</body>
+</html>
