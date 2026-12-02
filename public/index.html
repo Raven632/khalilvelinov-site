@@ -1,19 +1,35 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Khalil Velinov</title>
+<title>Khalil Velinov — Homelab & DevOps</title>
+<meta name="description" content="Khalil Velinov: homelab and DevOps. Fedora, Ansible, Docker Compose, Cloudflare.">
 <style>
   html, body { margin: 0; height: 100%; background: #000; }
   canvas { display: block; width: 100%; height: 100%; }
+  /* Блок текста под руками. absolute, а не fixed: если не влезет в экран (телефон боком),
+     страницу можно будет прокрутить вниз. */
+  .card {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    width: min(92vw, 64ch); padding-bottom: 32px; visibility: hidden;
+    font: 15px/1.5 ui-monospace, monospace; color: #a89f8c;
+  }
   .name {
-    position: fixed; left: 50%; transform: translateX(-50%);
-    width: 16ch; margin: 0; visibility: hidden; white-space: nowrap;
+    width: 16ch; margin: 0 auto; white-space: nowrap;
     font: 600 clamp(20px, 3.2vw, 44px) ui-monospace, monospace;
     color: #f3e6c8; letter-spacing: 0.05em;
     text-shadow: 0 0 12px rgba(255, 215, 122, 0.35);
   }
+  /* Всё, что под именем, плавно проявляется, когда имя допечатано (класс done ставит скрипт). */
+  .more { opacity: 0; transition: opacity 1.2s; }
+  .done .more { opacity: 1; }
+  .role { text-align: center; color: #c9b48a; margin: 0.3em 0 1.6em; }
+  .projects { list-style: none; padding: 0; margin: 0 0 1.6em; }
+  .projects li { margin-bottom: 0.9em; }
+  .links { text-align: center; }
+  a { color: #ffd77a; text-decoration: none; }
+  a:hover, a:focus-visible { text-decoration: underline; }
   .cursor { animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   /* текст для поисковиков и экранных чтецов: на экране не виден */
@@ -22,7 +38,21 @@
 </head>
 <body>
 <canvas id="art"></canvas>
-<h1 class="name" id="name"><span class="sr">Khalil Velinov</span><span id="typed" aria-hidden="true"></span><span class="cursor" aria-hidden="true">_</span></h1>
+<main class="card" id="card">
+  <h1 class="name"><span class="sr">Khalil Velinov</span><span id="typed" aria-hidden="true"></span><span class="cursor" aria-hidden="true">_</span></h1>
+  <div class="more">
+    <p class="role">Homelab &amp; DevOps</p>
+    <ul class="projects">
+      <li><a href="https://github.com/Raven632/homelab-config">homelab-config</a><br>
+        My home server as code: Fedora on a 2014 MacBook, Ansible + Vault, Docker Compose,
+        Cloudflare Tunnel &amp; Access, CI checks on GitHub Actions.</li>
+      <li><a href="https://github.com/Raven632/rpg-web-library">Mimikin</a><br>
+        Self-hosted library for RPG Maker games: play them in any browser, phone included,
+        with cloud saves. React, Node.js, SQLite, Docker; 1800+ tests.</li>
+    </ul>
+    <p class="links"><a href="https://github.com/Raven632">GitHub</a> · <a href="mailto:me@khalilvelinov.site">me@khalilvelinov.site</a></p>
+  </div>
+</main>
 <script>
 const COLS = 280;                // сколько символов в ширину
 const RAMP = " .:-=+*#%@";       // от тёмного к светлому
@@ -38,7 +68,7 @@ const GLITCH = "01<>[]{}#$%&*/"; // чем «шумит» буква перед 
 
 const canvas = document.getElementById("art");
 const ctx = canvas.getContext("2d");
-const nameEl = document.getElementById("name");
+const card = document.getElementById("card");
 const typed = document.getElementById("typed");
 const img = new Image();
 img.src = "hands.png";
@@ -82,14 +112,19 @@ img.onload = () => {
   const midY = (tipL.y + tipR.y + 1) / 2;               // точка касания, в строках
   const cell = canvas.width / 2 / Math.min(midX, COLS - midX);
   const x0 = canvas.width / 2 - midX * cell;            // где начинается картинка
-  const top = canvas.height / 2 - midY * cell * 2;
   const font = `bold ${cell * 1.65}px monospace`;
   const unit = canvas.width / 160;                      // размер взрыва — от ширины экрана, а не от символов
-  const sx = canvas.width / 2, sy = canvas.height / 2;  // точка касания на экране
-  // Имя — сразу под пальцами: ищем самую нижнюю строку рук в середине экрана.
+  // Текст — сразу под пальцами: ищем самую нижнюю строку рук в середине картинки.
   const lowest = Math.max(...cells.filter((c) => Math.abs(c.x - midX) < COLS / 6).map((c) => c.y));
-  const nameY = Math.min(top + (lowest + 1) * cell * 2 + unit * 3, canvas.height * 0.88);
-  nameEl.style.top = `${nameY / dpr}px`;
+  const highest = Math.min(...cells.map((c) => c.y));
+  const below = (lowest + 1 - midY) * cell * 2 + unit * 3;   // от точки касания до имени
+  // Если руки + текст не влезают в экран, поднимаем всё вверх, но руки не выше верхнего края.
+  // Не влезет и так (телефон боком) — страницу можно прокрутить.
+  const overflow = canvas.height / 2 + below + card.offsetHeight * dpr - canvas.height;
+  const lift = Math.max(0, Math.min(overflow, canvas.height / 2 - (midY - highest) * cell * 2));
+  const sx = canvas.width / 2, sy = canvas.height / 2 - lift;  // точка касания на экране
+  const top = sy - midY * cell * 2;                     // где начинается картинка по высоте
+  card.style.top = `${(sy + below) / dpr}px`;
 
   // 3. Каждую руку рисуем ОДИН раз на свой холст, как наклейку. Потом только двигаем наклейки.
   //    Наклейка размером с руку, а не с экран: чем меньше точек, тем быстрее её сдвигать.
@@ -265,10 +300,11 @@ img.onload = () => {
 
     // Имя печатается по буквам; следующая буква сначала «шумит» случайным символом.
     if (t > TYPE_AT) {
-      nameEl.style.visibility = "visible";
+      card.style.visibility = "visible";
       const n = Math.min(NAME.length, Math.floor((t - TYPE_AT) / LETTER));
       const noise = n < NAME.length && NAME[n] !== " " ? GLITCH[Math.floor(Math.random() * GLITCH.length)] : "";
       typed.textContent = NAME.slice(0, n) + noise;
+      if (n === NAME.length) card.classList.add("done");   // имя готово — проявляем остальное
     }
     if (t < Math.max(FLY + SPARK, TYPE_AT + NAME.length * LETTER)) requestAnimationFrame(frame);
   }
